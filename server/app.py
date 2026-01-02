@@ -6,78 +6,90 @@ from google.genai import types
 from dotenv import load_dotenv
 
 load_dotenv()
+gemini_api_key = os.getenv("GEMINI_API_KEY")
 
 app = Flask(__name__)
-socketio = SocketIO(app, cors_allowed_origins="*")
+# 20MB buffer is plenty for ~15 mins of high-quality audio
+socketio = SocketIO(app, cors_allowed_origins="*", max_http_buffer_size=20000000)
 
-# Configuration
-client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+client = genai.Client(api_key=gemini_api_key)
 MODEL_ID = "gemini-2.0-flash"
 
-SYSTEM_PROMPT = """
-You are a professional medical scribe. Transcribe the audio and organize into these sections:
+# Session storage to keep track of audio and the current state of the notes
+session_storage = {
+    "audio_buffer": bytearray(),
+    "current_markdown": ""
+}
 
+SYSTEM_PROMPT = """You are a professional medical scribe.
+Your task is to transcribe audio and maintain a structured medical report in Markdown.
+
+REQUIRED SECTIONS:
 # Patient History
 - Social, Family, Medical
-
 # Medications
-Represent medications in a Markdown table with exactly these columns:
 | Medication | Dosage/MG | Schedule (M-A-N) | Instructions |
 |:---|:---|:---|:---|
-Example Schedule format: 1-0-1, 0-0-1, SOS.
-If a detail is missing, leave the cell blank or use 'N/A'.
-
 # Procedure
 # Investigations
 # Followup
 
-Return ONLY Markdown. As you receive more audio, update the table rows.
-"""
-# Persistent chat session for live streaming
-live_chat = client.chats.create(
-    model=MODEL_ID,
-    config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
-)
+INSTRUCTIONS:
+1. You will receive the full audio recorded so far.
+2. You will also see the 'PREVIOUS DRAFT' of the notes.
+3. Update the PREVIOUS DRAFT with new information from the audio.
+4. If a medication is mentioned, add it to the table or update existing rows.
+5. Maintain the table format strictly.
+6. Return ONLY the updated Markdown."""
 
 @socketio.on('audio_chunk')
 def handle_chunk(chunk_data):
     try:
-        # Use stream=True to get an iterable response
-        response_stream = live_chat.send_message_stream(
-            message=[
-                types.Part.from_bytes(data=chunk_data, mime_type="audio/webm"),
-                "Update the medical notes. If there's new information, append it or update the table."
+        # 1. Accumulate audio
+        session_storage["audio_buffer"].extend(chunk_data)
+        
+        # 2. Prepare the prompt with the existing draft for continuity
+        user_message = f"PREVIOUS DRAFT:\n{session_storage['current_markdown']}\n\nUpdate these notes based on the full audio provided."
+
+        # 3. Stream the generation
+        response_stream = client.models.generate_content_stream(
+            model=MODEL_ID,
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT,
+                temperature=0.2, # Lower temperature for consistent medical formatting
+            ),
+            contents=[
+                types.Part.from_bytes(
+                    data=bytes(session_storage["audio_buffer"]), 
+                    mime_type="audio/webm"
+                ),
+                user_message
             ]
         )
         
-        # This sends words as they are generated
+        full_text_this_iteration = ""
+        
+        # 4. Emit tokens for real-time typewriter effect on frontend
         for chunk in response_stream:
             if chunk.text:
+                full_text_this_iteration += chunk.text
+                # Signal the frontend that a stream is happening
                 emit('notes_stream', {'delta': chunk.text})
+        
+        # 5. Sync the final state for this chunk
+        session_storage["current_markdown"] = full_text_this_iteration
+        emit('notes_update', {'markdown': full_text_this_iteration})
                 
-        # Optional: Send a 'done' signal if needed
-        emit('stream_finished', {})
     except Exception as e:
-        print(f"Streaming error: {e}")
+        print(f"Error: {e}")
+        emit('error', {'message': "An error occurred during processing. Please try again."})
 
-@socketio.on('full_audio_file')
-def handle_full_file(file_data):
-    """
-    Handles a full file upload. 
-    It doesn't use the live_chat session to avoid mixing data.
-    """
-    try:
-        response = client.models.generate_content(
-            model=MODEL_ID,
-            config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
-            contents=[
-                types.Part.from_bytes(data=file_data['buffer'], mime_type=file_data['mimeType']),
-                "Summarize this complete recording into medical notes."
-            ]
-        )
-        emit('notes_update', {'markdown': response.text})
-    except Exception as e:
-        print(f"Error in file processing: {e}")
+@socketio.on('clear_session')
+def clear_session():
+    session_storage["audio_buffer"] = bytearray()
+    session_storage["current_markdown"] = ""
+    emit('status', {'message': 'Session cleared'})
+    emit('notes_update', {'markdown': ''})
 
 if __name__ == '__main__':
-    socketio.run(app, debug=True, port=5000)
+    socketio.run(app, port=5000, debug=True)

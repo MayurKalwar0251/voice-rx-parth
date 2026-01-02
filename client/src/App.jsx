@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import io from "socket.io-client";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from 'remark-gfm';
+import remarkGfm from "remark-gfm";
+import AudioVisualizer from "./components/AudioVisualiser";
 
 const socket = io("http://localhost:5000");
 
@@ -10,22 +11,39 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [status, setStatus] = useState("Idle"); // Idle, Recording, Processing
   const mediaRecorderRef = useRef(null);
+  const [audioStream, setAudioStream] = useState(null);
 
   useEffect(() => {
+    // We change the listener to append rather than replace
+    socket.on("notes_stream", (data) => {
+      // If your backend sends a full re-generation,
+      // you might want to handle this differently.
+      // For now, let's assume we are appending the delta:
+      setMarkdown((prev) => prev + data.delta);
+    });
+
+    // To ensure accuracy after each 4s chunk is fully processed
     socket.on("notes_update", (data) => {
       setMarkdown(data.markdown);
-      if (status === "Processing") setStatus("Idle");
     });
-    return () => socket.off("notes_update");
-  }, [status]);
+
+    return () => {
+      socket.off("notes_stream");
+      socket.off("notes_update");
+    };
+  }, []);
 
   // --- CORE CHUNKING LOGIC (Live) ---
   const startLiveScribe = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaRecorderRef.current = new MediaRecorder(stream, {
-        mimeType: "audio/webm",
-      });
+      // Increase the audio bits per second for better medical term recognition
+      setAudioStream(stream);
+      const options = {
+        mimeType: "audio/webm;codecs=opus",
+        audioBitsPerSecond: 128000, // 128kbps is near-CD quality
+      };
+      mediaRecorderRef.current = new MediaRecorder(stream, options);
 
       mediaRecorderRef.current.ondataavailable = (event) => {
         if (event.data.size > 0) {
@@ -44,6 +62,7 @@ export default function App() {
   const stopLiveScribe = () => {
     mediaRecorderRef.current?.stop();
     setIsRecording(false);
+    setAudioStream(null);
     setStatus("Idle");
   };
 
@@ -79,6 +98,7 @@ export default function App() {
       </header>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <AudioVisualizer stream={audioStream} isRecording={isRecording} />
         {/* Live Stream Card */}
         <div className="p-4 border rounded-xl shadow-sm bg-white">
           <h3 className="font-medium mb-3">Live Streaming</h3>
