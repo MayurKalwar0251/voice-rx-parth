@@ -1,35 +1,38 @@
 import React, { useState, useEffect, useRef } from "react";
 import io from "socket.io-client";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import AudioVisualizer from "./components/AudioVisualiser";
 
 const socket = io("http://localhost:5000");
 
 export default function App() {
-  const [markdown, setMarkdown] = useState("");
+  const [transcript, setTranscript] = useState("");
+  const [rxData, setRxData] = useState(null);
   const [isRecording, setIsRecording] = useState(false);
   const [status, setStatus] = useState("Idle"); // Idle, Recording, Processing
   const mediaRecorderRef = useRef(null);
   const [audioStream, setAudioStream] = useState(null);
 
   useEffect(() => {
-    // We change the listener to append rather than replace
-    socket.on("notes_stream", (data) => {
-      // If your backend sends a full re-generation,
-      // you might want to handle this differently.
-      // For now, let's assume we are appending the delta:
-      setMarkdown((prev) => prev + data.delta);
+    // Listen for transcript updates
+    socket.on("transcript_update", (data) => {
+      setTranscript(data.transcript);
     });
 
-    // To ensure accuracy after each 4s chunk is fully processed
-    socket.on("notes_update", (data) => {
-      setMarkdown(data.markdown);
+    // Listen for RX data updates
+    socket.on("rx_update", (data) => {
+      setRxData(data.rx_data);
+    });
+
+    // Listen for errors
+    socket.on("error", (data) => {
+      console.error("Server error:", data.message);
+      setStatus("Error");
     });
 
     return () => {
-      socket.off("notes_stream");
-      socket.off("notes_update");
+      socket.off("transcript_update");
+      socket.off("rx_update");
+      socket.off("error");
     };
   }, []);
 
@@ -64,6 +67,9 @@ export default function App() {
     setIsRecording(false);
     setAudioStream(null);
     setStatus("Idle");
+    socket.emit("clear_session");
+    setTranscript("");
+    setRxData(null);
   };
 
   // --- FILE UPLOAD LOGIC ---
@@ -124,10 +130,103 @@ export default function App() {
         </div>
       </div>
 
-      <div className="bg-slate-50 border rounded-xl p-6 min-h-[500px] prose prose-blue max-w-none">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-          {markdown || "Your notes will appear here..."}
-        </ReactMarkdown>
+      {/* Transcript Section */}
+      <div className="bg-blue-50 border rounded-xl p-6 min-h-[200px]">
+        <h2 className="text-lg font-semibold mb-4">Live Transcript</h2>
+        <div className="text-gray-700 whitespace-pre-wrap">
+          {transcript || "Transcript will appear here..."}
+        </div>
+      </div>
+
+      {/* RX Data Section */}
+      <div className="bg-green-50 border rounded-xl p-6 min-h-[400px]">
+        <h2 className="text-lg font-semibold mb-4">Generated RX Data</h2>
+        <div className="text-sm">
+          {rxData ? (
+            <div className="space-y-4">
+              {/* Patient Info */}
+              {rxData.rx_json?.meta && (
+                <div className="bg-white p-4 rounded-lg shadow-sm">
+                  <h3 className="font-semibold text-gray-800 mb-2">
+                    Patient Information
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2 text-sm">
+                    <div>
+                      <span className="font-medium">Name:</span>{" "}
+                      {rxData.rx_json.meta.patientName || "N/A"}
+                    </div>
+                    <div>
+                      <span className="font-medium">Age:</span>{" "}
+                      {rxData.rx_json.meta.age || "N/A"}
+                    </div>
+                    <div>
+                      <span className="font-medium">Gender:</span>{" "}
+                      {rxData.rx_json.meta.gender || "N/A"}
+                    </div>
+                    <div>
+                      <span className="font-medium">Weight:</span>{" "}
+                      {rxData.rx_json.meta.weight || "N/A"}
+                    </div>
+                  </div>
+                  <div className="mt-2">
+                    <span className="font-medium">Reason:</span>{" "}
+                    {rxData.rx_json.meta.reasonForVisit || "N/A"}
+                  </div>
+                </div>
+              )}
+
+              {/* Diagnosis */}
+              {rxData.rx_json?.diagnosis && (
+                <div className="bg-white p-4 rounded-lg shadow-sm">
+                  <h3 className="font-semibold text-gray-800 mb-2">
+                    Diagnosis
+                  </h3>
+                  <p className="text-sm">{rxData.rx_json.diagnosis}</p>
+                </div>
+              )}
+
+              {/* Medications */}
+              {rxData.rx_json?.plan?.medications &&
+                rxData.rx_json.plan.medications.length > 0 && (
+                  <div className="bg-white p-4 rounded-lg shadow-sm">
+                    <h3 className="font-semibold text-gray-800 mb-2">
+                      Medications
+                    </h3>
+                    <div className="space-y-2">
+                      {rxData.rx_json.plan.medications.map((med, index) => (
+                        <div
+                          key={index}
+                          className="border-l-4 border-blue-500 pl-3 text-sm"
+                        >
+                          <div className="font-medium">{med.name}</div>
+                          <div className="text-gray-600">
+                            {med.dose} - {med.frequency} - {med.duration}
+                          </div>
+                          {med.instructions && (
+                            <div className="text-gray-500 text-xs">
+                              {med.instructions}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {/* Raw JSON (for debugging) */}
+              <details className="bg-white p-4 rounded-lg shadow-sm">
+                <summary className="font-semibold text-gray-800 cursor-pointer">
+                  Raw JSON Data
+                </summary>
+                <pre className="mt-2 text-xs bg-gray-100 p-2 rounded overflow-auto max-h-60">
+                  {JSON.stringify(rxData, null, 2)}
+                </pre>
+              </details>
+            </div>
+          ) : (
+            <p className="text-gray-500">RX data will appear here...</p>
+          )}
+        </div>
       </div>
     </div>
   );
