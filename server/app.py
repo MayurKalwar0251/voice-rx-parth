@@ -3,12 +3,15 @@ from flask import Flask
 from flask_socketio import SocketIO, emit
 from google import genai
 from google.genai import types
+from dotenv import load_dotenv
+
+load_dotenv()
 
 app = Flask(__name__)
 socketio = SocketIO(app, cors_allowed_origins="*")
 
 # Configuration
-client = genai.Client(api_key="AIzaSyAwTXi4TrOXw8Z5wk9QLhOj27pqE0E51ng")
+client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 MODEL_ID = "gemini-2.0-flash"
 
 SYSTEM_PROMPT = """
@@ -38,20 +41,24 @@ live_chat = client.chats.create(
 
 @socketio.on('audio_chunk')
 def handle_chunk(chunk_data):
-    """
-    Receives 4-second chunks. 
-    Gemini 1.5 Flash processes the audio 'Part' directly.
-    """
     try:
-        response = live_chat.send_message(
+        # Use stream=True to get an iterable response
+        response_stream = live_chat.send_message_stream(
             message=[
                 types.Part.from_bytes(data=chunk_data, mime_type="audio/webm"),
-                "Continue transcribing and formatting into the medical sections."
+                "Update the medical notes. If there's new information, append it or update the table."
             ]
         )
-        emit('notes_update', {'markdown': response.text})
+        
+        # This sends words as they are generated
+        for chunk in response_stream:
+            if chunk.text:
+                emit('notes_stream', {'delta': chunk.text})
+                
+        # Optional: Send a 'done' signal if needed
+        emit('stream_finished', {})
     except Exception as e:
-        print(f"Error in chunk processing: {e}")
+        print(f"Streaming error: {e}")
 
 @socketio.on('full_audio_file')
 def handle_full_file(file_data):
